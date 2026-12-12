@@ -28,11 +28,13 @@ final class SearchController extends Controller
     {
         $validated = $request->validate([
             'query' => ['required', 'string', 'max:500'],
+            'mode' => ['nullable', 'string', 'in:auto,fast,ai'],
         ]);
 
         $history = $this->createSearchHistory->execute(
             $request->user(),
             $validated['query'],
+            (string) ($validated['mode'] ?? 'auto'),
         );
 
         return SearchHistoryResource::make($history)
