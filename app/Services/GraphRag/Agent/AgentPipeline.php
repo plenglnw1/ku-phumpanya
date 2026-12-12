@@ -40,42 +40,75 @@ final class AgentPipeline
         $context = $this->linker->link($query);
         $retrievalMs = (int) round((microtime(true) - $retrievalStart) * 1000);
 
+        return $this->assembleFast($query, $context, $retrievalMs, 'pending', 'pending synthesis');
+    }
+
+    /**
+     * @param  array{query: string, docs: list<array>, relations: list<array>, topics: list<string>, entities: list<string>}  $context
+     * @return array<string, mixed>
+     */
+    private function assembleFast(string $query, array $context, int $retrievalMs, string $status, string $reason): array
+    {
         $docs = $context['docs'];
         $extracted = [
             'key_points' => collect($docs)->take(3)->map(
-                fn (array $d): string => Str::limit((string) ($d['title'] ?? ''), 80),
+                fn (array $d): string => Str::limit(
+                    ResultFormatter::text($d['title_ai_th'] ?? '') ?: ResultFormatter::text($d['title'] ?? ''),
+                    120,
+                ),
             )->filter()->values()->all(),
             'entities' => array_slice($context['entities'], 0, 5),
             'courses' => [],
         ];
+        $pageTitle = trim($query) !== ''
+            ? trim($query)
+            : (ResultFormatter::text($docs[0]['title_ai_th'] ?? '') ?: ResultFormatter::text($docs[0]['title'] ?? '') ?: Str::title($query));
         $heuristic = $this->synthesizer->fallbackSynthesize(
             $query,
             $extracted,
             $docs,
-            (string) ($docs[0]['title'] ?? Str::title($query)),
+            $pageTitle,
         );
 
-        return [
+        $meta = [
+            'reason' => $reason,
+            'calls' => 0,
+            'docs_retrieved' => count($docs),
+            'relations_retrieved' => count($context['relations']),
+            'sub_queries' => [],
+            'timing' => ['retrieval_ms' => $retrievalMs, 'synthesis_ms' => 0],
+        ];
+        if ($status === 'ready') {
+            $meta['mode'] = 'fast';
+        }
+
+        $payload = [
             'title' => $heuristic['title'],
             'overview' => $heuristic['overview'],
-            'knowledge_graph' => $this->graphBuilder->build(array_slice($context['entities'], 0, 5), $context['relations'], (int) config('knowledge_graph.limits.basic.nodes', 15), (int) config('knowledge_graph.limits.basic.edges', 20)),
+            'knowledge_graph' => $this->graphBuilder->build(
+                array_slice($context['entities'], 0, 5),
+                $context['relations'],
+                (int) config('knowledge_graph.limits.basic.nodes', 20),
+                (int) config('knowledge_graph.limits.basic.edges', 30),
+            ),
             'learning_path' => ResultFormatter::normalizeLearningPath(null, $this->synthesizer->groupIntoPhases($docs)),
             'evidence' => ResultFormatter::toEvidence($docs),
             'tags' => ResultFormatter::tags($docs, config('bcg_topics.faculties', [])),
-            'status' => 'pending',
-            '_meta' => [
-                'docs_retrieved' => count($docs),
-                'relations_retrieved' => count($context['relations']),
-                'sub_queries' => [],
-                'timing' => ['retrieval_ms' => $retrievalMs, 'synthesis_ms' => 0],
-            ],
+            'status' => $status,
+            '_meta' => $meta,
         ];
+
+        if ($status === 'ready') {
+            $payload['tier'] = 'fast';
+        }
+
+        return $payload;
     }
 
     /**
      * @return array{title: string, overview: array, knowledge_graph: array, learning_path: array, evidence: list, tier: string, _meta: array}
      */
-    public function run(string $query): array
+    public function run(string $query, string $mode = 'auto'): array
     {
         $this->gemini->resetCallCount();
 
@@ -83,14 +116,18 @@ final class AgentPipeline
         $context = $this->linker->link($query);
         $retrievalMs = (int) round((microtime(true) - $retrievalStart) * 1000);
 
+        $route = $this->router->route($context, $mode);
+        $tier = $route['tier'];
+
+        if ($tier === 'fast') {
+            return $this->assembleFast($query, $context, $retrievalMs, 'ready', $route['reason']);
+        }
+
         // Gemini's own learning_path.phases is sometimes empty (schema allows it),
         // in which case every tier generator falls through to normalizeLearningPath's
         // fallback branch. Compute that fallback once, here, from the docs actually
         // retrieved for this query — so it's never missing and always on-topic.
         $context['fallback_phases'] = $this->synthesizer->groupIntoPhases($context['docs']);
-
-        $route = $this->router->route($context);
-        $tier = $route['tier'];
 
         $synthesisStart = microtime(true);
         $result = match ($tier) {
@@ -111,6 +148,7 @@ final class AgentPipeline
             '_meta' => [
                 'reason' => $route['reason'],
                 'calls' => $this->gemini->getCallCount(),
+                'mode' => 'ai',
                 'models' => config('gemini.models'),
                 'docs_retrieved' => count($context['docs']),
                 'relations_retrieved' => count($context['relations']),

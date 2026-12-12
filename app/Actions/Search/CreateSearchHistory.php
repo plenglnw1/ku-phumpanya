@@ -17,7 +17,7 @@ final class CreateSearchHistory
         private readonly GeminiUsageMeter $geminiUsage,
     ) {}
 
-    public function execute(User $user, string $query): SearchHistory
+    public function execute(User $user, string $query, string $mode = 'auto'): SearchHistory
     {
         $this->geminiUsage->reset();
         $start = microtime(true);
@@ -26,9 +26,10 @@ final class CreateSearchHistory
         $caught = null;
 
         try {
-            $result = $this->graphRag->synthesizesAsync()
+            $useAsyncDraft = $this->graphRag->synthesizesAsync() && ! $this->graphRag->willRunFast($query, $mode);
+            $result = $useAsyncDraft
                 ? $this->graphRag->draft($query)
-                : $this->graphRag->search($query);
+                : $this->graphRag->search($query, $mode);
         } catch (Throwable $e) {
             $status = 'error';
             $caught = $e;
@@ -62,7 +63,7 @@ final class CreateSearchHistory
         $tier = is_array($result) ? ($result['tier'] ?? null) : null;
         $queryType = match ($tier) {
             'advanced' => 'complex',
-            'intermediate', 'basic' => 'simple',
+            'intermediate', 'basic', 'fast' => 'simple',
             default => null,
         };
 

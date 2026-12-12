@@ -158,4 +158,62 @@ class AgentPipelineTest extends TestCase
 
         $this->assertSame('basic', $result['tier']);
     }
+
+    public function test_simple_query_uses_fast_pipeline_without_calling_gemini(): void
+    {
+        config()->set('gemini.enabled', true);
+        config()->set('gemini.api_key', 'test-key');
+        config()->set('gemini.force_tier', '');
+        config()->set('qdrant.enabled', false);
+        config()->set('elasticsearch.enabled', false);
+
+        Http::fake();
+
+        $result = app(AgentPipeline::class)->run('ไคโตซาน');
+
+        $this->assertSame('fast', $result['tier']);
+        $this->assertSame('ready', $result['status']);
+        $this->assertSame(0, $result['_meta']['calls']);
+        $this->assertSame('fast', $result['_meta']['mode']);
+        Http::assertNothingSent();
+    }
+
+    public function test_complex_query_uses_ai_pipeline_and_calls_gemini(): void
+    {
+        config()->set('gemini.enabled', true);
+        config()->set('gemini.api_key', 'test-key');
+        config()->set('gemini.force_tier', '');
+        config()->set('qdrant.enabled', false);
+        config()->set('elasticsearch.enabled', false);
+
+        Http::fake([
+            'generativelanguage.googleapis.com/*' => Http::response($this->fakeGeminiResponse([
+                'tier' => 'basic',
+                'reason' => 'test',
+                'title' => 'การเปรียบเทียบไคโตซาน',
+                'overview' => ['intro' => 'สรุป', 'analogy' => 'เปรียบเทียบ', 'research_basis' => 'อ้างอิง', 'expert' => 'ผู้เชี่ยวชาญ'],
+                'learning_path' => ['estimated_hours' => '10', 'subtitle' => 'เส้นทาง', 'phases' => []],
+            ])),
+        ]);
+
+        $result = app(AgentPipeline::class)->run('เปรียบเทียบไคโตซานกับพลาสติกชีวภาพอย่างไร');
+
+        $this->assertSame('ai', $result['_meta']['mode']);
+        $this->assertGreaterThan(0, $result['_meta']['calls']);
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), 'generativelanguage.googleapis.com'));
+    }
+
+    public function test_query_router_classifies_simple_vs_complex_queries(): void
+    {
+        $this->assertTrue(\App\Services\GraphRag\Agent\QueryRouter::isSimpleQuery('ไคโตซาน'));
+        $this->assertTrue(\App\Services\GraphRag\Agent\QueryRouter::isSimpleQuery('Carbon Footprint'));
+        $this->assertTrue(\App\Services\GraphRag\Agent\QueryRouter::isSimpleQuery('ชีวมวลและพลังงานทดแทน'));
+        $this->assertTrue(\App\Services\GraphRag\Agent\QueryRouter::isSimpleQuery('ผ้าไหม'));
+
+        $this->assertFalse(\App\Services\GraphRag\Agent\QueryRouter::isSimpleQuery('เปรียบเทียบไคโตซานกับบรรจุภัณฑ์ชีวภาพ'));
+        $this->assertFalse(\App\Services\GraphRag\Agent\QueryRouter::isSimpleQuery('ไคโตซานคืออะไร'));
+        $this->assertFalse(\App\Services\GraphRag\Agent\QueryRouter::isSimpleQuery('ไมโครพลาสติกส่งผลต่อคุณภาพน้ำอย่างไร'));
+        $this->assertFalse(\App\Services\GraphRag\Agent\QueryRouter::isSimpleQuery('does biomass reduce carbon'));
+        $this->assertFalse(\App\Services\GraphRag\Agent\QueryRouter::isSimpleQuery('ป่าชายเลนช่วยลดคาร์บอนได้ไหม'));
+    }
 }

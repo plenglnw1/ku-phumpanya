@@ -86,16 +86,51 @@ final class Synthesizer
      */
     public function fallbackSynthesize(string $query, array $extracted, array $docs, string $title): array
     {
-        $intro = implode(' ', $extracted['key_points'] ?? [])
-            ?: (ResultFormatter::text($docs[0]['content'] ?? $docs[0]['abstract'] ?? '') ?: 'ไม่มีบทสรุป');
+        $docCount = count($docs);
+        $sources = $this->phaseIntro($docs);
+        $topics = collect($docs)
+            ->flatMap(fn (array $d): array => (array) ($d['topic_names_th'] ?? []))
+            ->map(fn (mixed $t): string => self::text($t))
+            ->filter()
+            ->unique()
+            ->take(3)
+            ->values()
+            ->all();
+
+        $highlights = collect($docs)
+            ->take(3)
+            ->map(fn (array $d): string => Str::limit(
+                ResultFormatter::text($d['title_ai_th'] ?? '') ?: ResultFormatter::text($d['title'] ?? ''),
+                100,
+            ))
+            ->filter()
+            ->values()
+            ->all();
+
+        if ($docCount > 0) {
+            $parts = [sprintf('พบข้อมูลที่เกี่ยวข้องกับ "%s" จำนวน %d รายการ', $query, $docCount)];
+            if ($sources !== '') {
+                $parts[] = '('.$sources.')';
+            }
+            if ($topics !== []) {
+                $parts[] = 'ครอบคลุมหัวข้อ: '.implode(', ', $topics);
+            }
+            $intro = implode(' ', $parts);
+            if ($highlights !== []) {
+                $intro .= ' — ตัวอย่างหัวข้อเด่น: '.implode(' · ', $highlights);
+            }
+        } else {
+            $intro = implode(' ', $extracted['key_points'] ?? [])
+                ?: (ResultFormatter::text($docs[0]['content'] ?? $docs[0]['abstract'] ?? '') ?: 'ไม่พบเอกสารที่ตรงกับคำค้นหานี้ในคลังข้อมูล');
+        }
 
         return [
             'title' => $title,
             'overview' => [
                 'intro' => $intro,
-                'analogy' => 'เหมือนการลากเส้นเชื่อมจุดระหว่างงานวิจัย KUKR โครงการ KU Forest และคอร์สของ มก.',
-                'research_basis' => 'อ้างอิงจากเอกสาร '.count($docs).' รายการที่ค้นพบในคลังข้อมูล KU BCG',
-                'expert' => 'แหล่งความรู้: KU Phumpanya GraphRAG (เอกสารและความสัมพันธ์ในคลังข้อมูล)',
+                'analogy' => '',
+                'research_basis' => 'อ้างอิงจากเอกสาร '.$docCount.' รายการที่ค้นพบในคลังข้อมูล KU BCG',
+                'expert' => 'แหล่งความรู้: คลังข้อมูล KU Phumpanya',
             ],
             'learning_path' => [
                 // No source publishes study hours, so none are invented.

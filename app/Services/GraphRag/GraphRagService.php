@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\GraphRag;
 
 use App\Services\GraphRag\Agent\AgentPipeline;
+use App\Services\GraphRag\Agent\QueryRouter;
 use App\Services\GraphRag\Agent\ResultFormatter;
 use Illuminate\Support\Str;
 
@@ -28,13 +29,21 @@ final class GraphRagService
     /**
      * @return array{title: string, overview: array<string, string>, knowledge_graph: array<string, mixed>, learning_path: array<string, mixed>, evidence: list<array<string, mixed>>, tags: array{bcg_pillars: list<string>, faculties: list<string>}, tier?: string, _meta?: array<string, mixed>}
      */
-    public function search(string $query): array
+    public function search(string $query, string $mode = 'auto'): array
     {
         if (config('gemini.enabled')) {
-            return $this->agentPipeline->run($query);
+            return $this->agentPipeline->run($query, $mode);
         }
 
         return $this->legacySearch($query);
+    }
+
+    /**
+     * True when this query will run the fast no-AI path immediately (so async draft/poll is unnecessary).
+     */
+    public function willRunFast(string $query, string $mode = 'auto'): bool
+    {
+        return QueryRouter::decidesFast($query, $mode);
     }
 
     public function synthesizesAsync(): bool
